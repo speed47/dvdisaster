@@ -8,7 +8,7 @@ workflows:
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'advanced-security/dismiss-alerts@v2.0.3'
-        - 'github/codeql-action@v4.39.3'
+        - 'github/codeql-action@v4.39.5'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
@@ -40,9 +40,9 @@ dependencies:
         commit: 'sha1-a18f986bdb40edba0dd7a74382c15d4a3d50a1c8'
         owner_id: 71494179
         repo_id: 577956323
-    'github/codeql-action@v4.39.3':
-        ref: 'v4.39.3'
-        commit: 'sha1-33d7b85da1a04171e211befe2c739303b9a4c066'
+    'github/codeql-action@v4.39.5':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
         owner_id: 9919
         repo_id: 259445878
     'msys2/setup-msys2@v2.33.0':
