@@ -86,7 +86,7 @@ jobs:
           git push -f origin latest
       - name: Upload to Continuous Build
         if: github.ref_name == 'master'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -100,7 +100,7 @@ jobs:
           git push -f origin devel
       - name: Upload to Dev Build
         if: github.ref_name == 'dev'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -110,7 +110,7 @@ jobs:
           files: ${{ steps.dist.outputs.archive }}
       - name: Upload to Draft Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           draft: true
@@ -181,7 +181,7 @@ jobs:
           git push -f origin latest
       - name: Upload to Continuous Build
         if: github.ref_name == 'master'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -199,7 +199,7 @@ jobs:
           git push -f origin devel
       - name: Upload to Dev Build
         if: github.ref_name == 'dev'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -209,7 +209,7 @@ jobs:
           files: ${{ steps.dist.outputs.archive }}
       - name: Upload to Draft Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           draft: true
@@ -248,7 +248,7 @@ jobs:
           git push -f origin latest
       - name: Upload to Continuous Build
         if: github.ref_name == 'master'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -262,7 +262,7 @@ jobs:
           git push -f origin devel
       - name: Upload to Dev Build
         if: github.ref_name == 'dev'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -272,7 +272,7 @@ jobs:
           files: ${{ steps.dist.outputs.archive }}
       - name: Upload to Draft Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           draft: true
@@ -348,7 +348,7 @@ jobs:
           git push -f origin latest
       - name: Upload to Continuous Build
         if: github.ref_name == 'master'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -362,7 +362,7 @@ jobs:
           git push -f origin devel
       - name: Upload to Dev Build
         if: github.ref_name == 'dev'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           prerelease: true
@@ -372,7 +372,7 @@ jobs:
           files: ${{ steps.dist.outputs.archive }}
       - name: Upload to Draft Release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           token: "${{ secrets.GITHUB_TOKEN }}"
           draft: true
