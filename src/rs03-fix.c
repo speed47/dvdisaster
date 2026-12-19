@@ -31,6 +31,15 @@
  *** Internal housekeeping
  ***/
 
+/* Persistent worker pool for the multi-threaded column decoding (-x N) */
+
+typedef struct
+{  GThreadPool *pool;
+   GMutex lock;
+   GCond done;
+   int pending;
+} mt_pool;
+
 typedef struct
 {  RS03Widgets *wl;
    RS03Layout *lay;
@@ -42,6 +51,8 @@ typedef struct
    GTimer *timer;
    unsigned char *imgBlock[255];
    guint8 synBlock[GF_FIELDMAX*2048];
+   mt_pool *mtp;                /* NULL = original single-threaded decoding */
+   unsigned char *mtSnap;
 } fix_closure;
 
 static void fix_cleanup(gpointer data)
@@ -72,6 +83,13 @@ static void fix_cleanup(gpointer data)
    if(fc->lay) g_free(fc->lay);
    if(fc->gt) FreeGaloisTables(fc->gt);
    if(fc->rt) FreeReedSolomonTables(fc->rt);
+   if(fc->mtp)
+   {  g_thread_pool_free(fc->mtp->pool, FALSE, TRUE);
+      g_mutex_clear(&fc->mtp->lock);
+      g_cond_clear(&fc->mtp->done);
+      g_free(fc->mtp);
+   }
+   if(fc->mtSnap) g_free(fc->mtSnap);
 
    g_free(fc);
 
@@ -122,6 +140,232 @@ static void expand_image(Image *image, EccHeader *eh, gint64 new_size)
 }
 
 /***
+ *** Multi-threaded decoding of the byte columns of one ECC block
+ ***/
+
+typedef struct
+{  fix_closure *fc;
+   int cache_offset;
+   int nroots;
+   int erasure_count;
+   int *erasure_list;
+   int *erasure_map;
+   int b0, b1;          /* byte column range [b0, b1) */
+   int problem;         /* 1: decoder problem, 2: error outside the erasure list */
+   gint64 damaged;      /* columns with a nonzero syndrome */
+} mt_job;
+
+static void decode_columns(mt_job *job)
+{  fix_closure *fc = job->fc;
+   gint32 *gf_index_of = fc->gt->indexOf;
+   gint32 *gf_alpha_to = fc->gt->alphaTo;
+   int nroots = job->nroots;
+   int erasure_count = job->erasure_count;
+   int *erasure_list = job->erasure_list;
+   int *erasure_map = job->erasure_map;
+   int bi, i, j;
+
+   for(bi=job->b0; bi<job->b1; bi++)
+   {  int offset = job->cache_offset+bi;
+      int r, deg_lambda, el, deg_omega;
+      int u,q,tmp,num1,num2,den,discr_r;
+      int lambda[nroots+1], syn[nroots];
+      int b[nroots+1], t[nroots+1], omega[nroots+1];
+      int root[nroots], reg[nroots+1], loc[nroots];
+      int syn_error, count;
+      int k;
+
+      for(i=0; i<nroots; i++)
+	syn[i] = fc->synBlock[2048*i+bi];
+
+      syn_error = 0;
+      for(i=0; i<nroots; i++)
+      {  syn_error |= syn[i];
+	 syn[i] = gf_index_of[syn[i]];
+      }
+
+      if(syn_error) job->damaged++;
+      else continue;
+
+      memset(lambda+1, 0, nroots*sizeof(lambda[0]));
+      lambda[0] = 1;
+
+      if(erasure_count > 0)
+      {  lambda[1] = gf_alpha_to[mod_fieldmax(RS_PRIM_ELEM*(GF_FIELDMAX-1-erasure_list[0]))];
+	 for(i=1; i<erasure_count; i++)
+	 {  u = mod_fieldmax(RS_PRIM_ELEM*(GF_FIELDMAX-1-erasure_list[i]));
+	    for(j=i+1; j>0; j--)
+	    {  tmp = gf_index_of[lambda[j-1]];
+	       if(tmp != GF_ALPHA0)
+		 lambda[j] ^= gf_alpha_to[mod_fieldmax(u + tmp)];
+	    }
+	 }
+      }
+
+      for(i=0; i<nroots+1; i++)
+	b[i] = gf_index_of[lambda[i]];
+
+      r = erasure_count;
+      el = erasure_count;
+      while(++r <= nroots)
+      {  discr_r = 0;
+	 for(i=0; i<r; i++)
+	   if((lambda[i] != 0) && (syn[r-i-1] != GF_ALPHA0))
+	     discr_r ^= gf_alpha_to[mod_fieldmax(gf_index_of[lambda[i]] + syn[r-i-1])];
+
+	 discr_r = gf_index_of[discr_r];
+
+	 if(discr_r == GF_ALPHA0)
+	 {  memmove(b+1, b, nroots*sizeof(b[0]));
+	    b[0] = GF_ALPHA0;
+	 }
+	 else
+	 {  t[0] = lambda[0];
+	    for(i=0; i<nroots; i++)
+	    {  if(b[i] != GF_ALPHA0)
+		    t[i+1] = lambda[i+1] ^ gf_alpha_to[mod_fieldmax(discr_r + b[i])];
+	       else t[i+1] = lambda[i+1];
+	    }
+
+	    if(2*el <= r+erasure_count-1)
+	    {  el = r + erasure_count - el;
+	       for(i=0; i<=nroots; i++)
+		 b[i] = (lambda[i] == 0) ? GF_ALPHA0 : mod_fieldmax(gf_index_of[lambda[i]] - discr_r + GF_FIELDMAX);
+	    }
+	    else
+	    {  memmove(b+1, b, nroots*sizeof(b[0]));
+	       b[0] = GF_ALPHA0;
+	    }
+
+	    memcpy(lambda,t,(nroots+1)*sizeof(t[0]));
+	 }
+      }
+
+      deg_lambda = 0;
+      for(i=0; i<nroots+1; i++)
+      {  lambda[i] = gf_index_of[lambda[i]];
+	 if(lambda[i] != GF_ALPHA0)
+	   deg_lambda = i;
+      }
+
+      memcpy(reg+1, lambda+1, nroots*sizeof(reg[0]));
+      count = 0;
+
+      for(i=1, k=RS_PRIMTH_ROOT-1; i<=GF_FIELDMAX; i++, k=mod_fieldmax(k+RS_PRIMTH_ROOT))
+      {  q=1;
+
+	 for(j=deg_lambda; j>0; j--)
+	 {  if(reg[j] != GF_ALPHA0)
+	    {  reg[j] = mod_fieldmax(reg[j] + j);
+	       q ^= gf_alpha_to[reg[j]];
+	    }
+	 }
+
+	 if(q != 0) continue;
+
+	 root[count] = i;
+	 loc[count] = k;
+
+	 if(++count == deg_lambda) break;
+      }
+
+      if(deg_lambda != count)
+      {  job->problem = 1;          /* the sequential loop reports it */
+	 return;
+      }
+
+      deg_omega = deg_lambda-1;
+
+      for(i=0; i<=deg_omega; i++)
+      {  tmp = 0;
+	 for(j=i; j>=0; j--)
+	 {  if((syn[i - j] != GF_ALPHA0) && (lambda[j] != GF_ALPHA0))
+	      tmp ^= gf_alpha_to[mod_fieldmax(syn[i - j] + lambda[j])];
+	 }
+
+	 omega[i] = gf_index_of[tmp];
+      }
+
+      for(j=count-1; j>=0; j--)
+      {  num1 = 0;
+
+	 for(i=deg_omega; i>=0; i--)
+	 {  if(omega[i] != GF_ALPHA0)
+	       num1 ^= gf_alpha_to[mod_fieldmax(omega[i] + i * root[j])];
+	 }
+
+	 num2 = gf_alpha_to[mod_fieldmax(root[j] * (RS_FIRST_ROOT - 1) + GF_FIELDMAX)];
+	 den = 0;
+
+	 for(i=MIN(deg_lambda, nroots-1) & ~1; i>=0; i-=2)
+	 {  if(lambda[i+1] != GF_ALPHA0)
+	      den ^= gf_alpha_to[mod_fieldmax(lambda[i+1] + i * root[j])];
+	 }
+
+	 if(num1 != 0)
+	 {  int location = loc[j];
+
+	    if(erasure_map[location] == 0)  /* not predicted: the sequential loop marks it */
+	    {  job->problem = 2;
+	       return;
+	    }
+
+	    fc->imgBlock[location][offset] ^= gf_alpha_to[mod_fieldmax(gf_index_of[num1] + gf_index_of[num2] + GF_FIELDMAX - gf_index_of[den])];
+	 }
+      }
+   }
+}
+
+static void mt_worker(gpointer data, gpointer user_data)
+{  mt_pool *mp = (mt_pool*)user_data;
+
+   decode_columns((mt_job*)data);
+   g_mutex_lock(&mp->lock);
+   if(--mp->pending == 0)
+     g_cond_signal(&mp->done);
+   g_mutex_unlock(&mp->lock);
+}
+
+/* Decodes all 2048 columns with nthreads workers. Returns TRUE if every column was
+   decoded on the fast path; FALSE leaves the columns partly modified (caller restores). */
+
+static int decode_block_mt(mt_pool *mp, int nthreads, fix_closure *fc, int cache_offset,
+			   int nroots, int erasure_count, int *erasure_list, int *erasure_map,
+			   gint64 *damaged)
+{  mt_job jobs[MAX_CODEC_THREADS];
+   int i, n = nthreads;
+
+   if(n > 2048) n = 2048;
+   mp->pending = n;
+   for(i=0; i<n; i++)
+   {  mt_job *job = &jobs[i];
+      job->fc = fc;
+      job->cache_offset = cache_offset;
+      job->nroots = nroots;
+      job->erasure_count = erasure_count;
+      job->erasure_list = erasure_list;
+      job->erasure_map = erasure_map;
+      job->b0 = (2048*i)/n;
+      job->b1 = (2048*(i+1))/n;
+      job->problem = 0;
+      job->damaged = 0;
+      g_thread_pool_push(mp->pool, job, NULL);
+   }
+   g_mutex_lock(&mp->lock);
+   while(mp->pending > 0)
+     g_cond_wait(&mp->done, &mp->lock);
+   g_mutex_unlock(&mp->lock);
+
+   *damaged = 0;
+   for(i=0; i<n; i++)
+   {  if(jobs[i].problem) return FALSE;
+      *damaged += jobs[i].damaged;
+   }
+   return TRUE;
+}
+
+
+/***
  *** Test and fix the current image.
  ***/
 
@@ -158,6 +402,11 @@ void RS03Fix(Image *image)
    gint64 damaged_eccsecs=0;
    gint64 expected_sectors;
    gint64 original_image_size = image->file->size;
+   /* thread pool for the byte columns (-x N); 1 thread = original code path */
+   int mt_threads = Closure->codecThreads;
+   int mt_ok = mt_threads > 1
+               && !((Closure->debugMode && Closure->verbose) || Closure->regtestMode);
+   gint64 mt_fast = 0, mt_fallback = 0;
    char *t=NULL;
 #ifdef WITH_GUI_YES
    char *msg;
@@ -381,6 +630,15 @@ void RS03Fix(Image *image)
 
    /*** Test ecc blocks and attempt error correction */
 
+   if(mt_ok)
+   {  fc->mtp = g_malloc0(sizeof(mt_pool));
+      g_mutex_init(&fc->mtp->lock);
+      g_cond_init(&fc->mtp->done);
+      fc->mtp->pool = g_thread_pool_new(mt_worker, fc->mtp, mt_threads, TRUE, NULL);
+      fc->mtSnap = g_malloc(255*2048);
+      PrintLog(_("Repairing with %d threads.\n"), mt_threads);
+   }
+
    last_percent = -1;
    fc->timer = g_timer_new();
 
@@ -540,6 +798,25 @@ void RS03Fix(Image *image)
      /* Build ecc block and attempt to correct it */
 
      CalcSyndromes(fc->rt, fc->imgBlock, cache_offset, fc->synBlock);
+
+     /* fast path: all columns in parallel; on anything unusual restore the
+        columns and let the original sequential loop below decode this block */
+
+     if(mt_ok)
+     {  gint64 dmg;
+
+        for(i=0; i<255; i++)
+          memcpy(fc->mtSnap+2048*i, fc->imgBlock[i]+cache_offset, 2048);
+        if(decode_block_mt(fc->mtp, mt_threads, fc, cache_offset, nroots, erasure_count,
+                           erasure_list, erasure_map, &dmg))
+        {  damaged_eccblocks += dmg;
+           mt_fast++;
+           goto columns_decoded;
+        }
+        for(i=0; i<255; i++)
+          memcpy(fc->imgBlock[i]+cache_offset, fc->mtSnap+2048*i, 2048);
+        mt_fallback++;
+     }
 
      for(bi=0; bi<2048; bi++)  /* Run through each ecc block byte */
      {  int offset = cache_offset+bi;
@@ -775,6 +1052,7 @@ void RS03Fix(Image *image)
 	}
      }
 
+columns_decoded:
      /* Write corrected sectors back to disc
         and report them */
 
@@ -903,6 +1181,11 @@ skip:
    /*** Print results */
 
    PrintProgress(_("Ecc progress: 100.0%%\n"));
+
+   if(mt_ok)
+   {  Verbose("multi-threaded fix: %" PRId64 " blocks on the fast path, %" PRId64
+              " decoded sequentially\n", mt_fast, mt_fallback);
+   }
 
    if(corrected > 0)
    {  PrintLog(_("Repaired sectors: %" PRId64 " (%" PRId64 " data, %" PRId64 " ecc)\n"),
